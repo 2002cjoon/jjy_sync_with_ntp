@@ -1,15 +1,43 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:ntp/ntp.dart';
+
+typedef NtpTimeFetcher = Future<DateTime> Function({
+  required String lookUpAddress,
+  required Duration timeout,
+});
+
+typedef ClockProvider = DateTime Function();
 
 class JJYTimeService {
   static final JJYTimeService _instance = JJYTimeService._internal();
   factory JJYTimeService() => _instance;
-  JJYTimeService._internal();
+  JJYTimeService._internal()
+      : _ntpFetcher = _defaultNtpFetcher,
+        _clockProvider = DateTime.now;
+
+  @visibleForTesting
+  JJYTimeService.forTesting({
+    NtpTimeFetcher? ntpFetcher,
+    ClockProvider? clockProvider,
+  })  : _ntpFetcher = ntpFetcher ?? _defaultNtpFetcher,
+        _clockProvider = clockProvider ?? DateTime.now;
+
+  static Future<DateTime> _defaultNtpFetcher({
+    required String lookUpAddress,
+    required Duration timeout,
+  }) {
+    return NTP.now(lookUpAddress: lookUpAddress, timeout: timeout);
+  }
+
+  final NtpTimeFetcher _ntpFetcher;
+  final ClockProvider _clockProvider;
 
   int _deviceTimeOffset = 0;
   bool _isSynced = false;
   String _activeServerName = "미동기화 (로컬 시계)";
 
+  int get deviceTimeOffset => _deviceTimeOffset;
   bool get isSynced => _isSynced;
   String get activeServerName => _activeServerName;
 
@@ -17,24 +45,24 @@ class JJYTimeService {
   final List<Map<String, String>> ntpServers = [
     {'name': '일본 국립정보통신연 (NICT)', 'address': 'ntp.nict.jp'},
     {'name': '한국 표준시 서버 (KR Pool)', 'address': 'kr.pool.ntp.org'},
-    {'name': '구글 공용 (Google Time)', 'address': '://google.com'},
-    {'name': '클라우드플레어 (Cloudflare)', 'address': '://cloudflare.com'},
+    {'name': '구글 공용 (Google Time)', 'address': 'time.google.com'},
+    {'name': '클라우드플레어 (Cloudflare)', 'address': 'time.cloudflare.com'},
   ];
 
   /// 사용자가 선택한 특정 서버 번호(index)로 NTP 동기화를 시도합니다.
   Future<bool> synchronizeWithSpecificServer(int index) async {
     if (index < 0 || index >= ntpServers.length) return false;
-    
+
     final target = ntpServers[index];
     try {
-      DateTime ntpTime = await NTP.now(
+      DateTime ntpTime = await _ntpFetcher(
         lookUpAddress: target['address']!,
         timeout: const Duration(seconds: 4),
       );
 
-      DateTime localTime = DateTime.now();
+      DateTime localTime = _clockProvider();
       _deviceTimeOffset = ntpTime.difference(localTime).inMilliseconds;
-      
+
       _isSynced = true;
       _activeServerName = target['name']!;
       return true;
@@ -47,8 +75,9 @@ class JJYTimeService {
   }
 
   DateTime get now {
-    if (!_isSynced) return DateTime.now(); 
-    return DateTime.now().add(Duration(milliseconds: _deviceTimeOffset));
+    final current = _clockProvider();
+    if (!_isSynced) return current;
+    return current.add(Duration(milliseconds: _deviceTimeOffset));
   }
 
   String getFormattedTrueTime() {

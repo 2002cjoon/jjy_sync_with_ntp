@@ -9,22 +9,27 @@ import '../widgets/jjy_visualizer.dart';
 import '../widgets/telemetry_card.dart';
 
 class EmulatorScreen extends StatefulWidget {
-  const EmulatorScreen({super.key});
+  final JJYTimeService? timeService;
+  final WebViewController? webViewController;
+  const EmulatorScreen({
+    super.key,
+    this.timeService,
+    this.webViewController,
+  });
 
   @override
   State<EmulatorScreen> createState() => _EmulatorScreenState();
 }
 
 class _EmulatorScreenState extends State<EmulatorScreen> {
-  final JJYTimeService _timeService = JJYTimeService();
+  late final JJYTimeService _timeService;
   late final WebViewController _webViewController;
-  
+
   int _selectedServerIndex = 0;
   bool _isSyncingNetwork = false;
   String _syncStatusText = "NTP 서버를 선택하고 동기화하세요.";
   bool _isTransmitting = false;
-  String _selectedType = "JJY";
-  int _selectedFrequency = 60; 
+  int _selectedFrequency = 60;
   int _currentSecond = 0;
   String _currentPulseType = "-";
   List<dynamic> _currentFrameData = List.filled(60, "0");
@@ -34,12 +39,14 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
   @override
   void initState() {
     super.initState();
+    _timeService = widget.timeService ?? JJYTimeService();
+    _digitalClockDisplay = _timeService.getFormattedTrueTime();
     _startDisplayClock();
     _initWebViewController();
   }
 
   void _initWebViewController() {
-    _webViewController = WebViewController()
+    _webViewController = (widget.webViewController ?? WebViewController())
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..addJavaScriptChannel(
         'JJYChannel',
@@ -72,11 +79,13 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
     });
 
     bool success = await _timeService.synchronizeWithSpecificServer(_selectedServerIndex);
+    if (!mounted) return;
 
     setState(() {
       _isSyncingNetwork = false;
-      _syncStatusText = success 
-          ? "동기화 성공! [${_timeService.activeServerName}]" 
+      _digitalClockDisplay = _timeService.getFormattedTrueTime();
+      _syncStatusText = success
+          ? "동기화 성공! [${_timeService.activeServerName}]"
           : "동기화 실패. 네트워크를 확인하세요.";
     });
   }
@@ -92,7 +101,9 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
     });
 
     if (_isTransmitting) {
-      _webViewController.runJavaScript("startJJY($_selectedFrequency);");
+      _webViewController.runJavaScript(
+        "startJJY($_selectedFrequency, ${_timeService.deviceTimeOffset});",
+      );
     } else {
       _webViewController.runJavaScript("stopJJY();");
     }
@@ -185,12 +196,30 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
               isExpanded: true,
               dropdownColor: const Color(0xFF1E1E1E),
               items: List.generate(_timeService.ntpServers.length, (i) => DropdownMenuItem(value: i, child: Text(_timeService.ntpServers[i]['name']!))),
-              onChanged: _isTransmitting ? null : (val) { if (val != null) { setState(() => _selectedServerIndex = val); _triggerNtpSync(); } },
+              onChanged: (_isTransmitting || _isSyncingNetwork) ? null : (val) { if (val != null) { setState(() => _selectedServerIndex = val); _triggerNtpSync(); } },
             ),
           ),
         ),
         const SizedBox(height: 6),
-        Text(_syncStatusText, style: TextStyle(fontSize: 12, color: _timeService.isSynced ? Colors.greenAccent : Colors.orangeAccent, fontStyle: FontStyle.italic)),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            if (_isSyncingNetwork) ...[
+              const SizedBox(
+                width: 12,
+                height: 12,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              const SizedBox(width: 8),
+            ],
+            Flexible(
+              child: Text(
+                _syncStatusText,
+                style: TextStyle(fontSize: 12, color: _timeService.isSynced ? Colors.greenAccent : Colors.orangeAccent, fontStyle: FontStyle.italic),
+              ),
+            ),
+          ],
+        ),
       ],
     );
   }
