@@ -119,37 +119,39 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('JJY Protocol Sync Emulator'), centerTitle: true),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 10.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Center(child: JJYSignalVisualizer(isTransmitting: _isTransmitting)),
-            const SizedBox(height: 16),
-            Text(_digitalClockDisplay, textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 44, fontWeight: FontWeight.bold, fontFamily: 'Courier', letterSpacing: 2)),
-            const SizedBox(height: 16),
-            _buildServerSelector(),
-            const SizedBox(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                TelemetryCard(label: "STREAM SECOND", value: "#$_currentSecond"),
-                TelemetryCard(
-                  label: "PULSE TYPE", 
-                  value: _currentPulseType, 
-                  valueColor: _currentPulseType == "M" ? Colors.orangeAccent : (_currentPulseType == "1" ? Colors.greenAccent : Colors.blueAccent)
-                ),
-              ],
-            ),
-            const SizedBox(height: 24),
-            _buildFrameMatrix(),
-            const SizedBox(height: 24),
-            _buildFrequencySelector(),
-            const SizedBox(height: 24),
-            _buildActionButtons(),
-            //const SizedBox(height: 64),
-          ],
+      body: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(24.0, 10.0, 24.0, 24.0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(child: JJYSignalVisualizer(isTransmitting: _isTransmitting)),
+              const SizedBox(height: 16),
+              Text(_digitalClockDisplay, textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 44, fontWeight: FontWeight.bold, fontFamily: 'Courier', letterSpacing: 2)),
+              const SizedBox(height: 16),
+              _buildServerSelector(),
+              const SizedBox(height: 16),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  TelemetryCard(label: "STREAM SECOND", value: "#$_currentSecond"),
+                  TelemetryCard(
+                    label: "PULSE TYPE", 
+                    value: _currentPulseType, 
+                    valueColor: _currentPulseType == "M" ? Colors.orangeAccent : (_currentPulseType == "1" ? Colors.greenAccent : Colors.blueAccent)
+                  ),
+                ],
+              ),
+              const SizedBox(height: 24),
+              _buildFrameMatrix(),
+              const SizedBox(height: 24),
+              _buildFrequencySelector(),
+              const SizedBox(height: 24),
+              _buildActionButtons(),
+            ],
+          ),
         ),
       ),
     );
