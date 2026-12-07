@@ -11,10 +11,13 @@ import '../widgets/telemetry_card.dart';
 class EmulatorScreen extends StatefulWidget {
   final JJYTimeService? timeService;
   final WebViewController? webViewController;
+  final bool autoSyncOnInit;
+
   const EmulatorScreen({
     super.key,
     this.timeService,
     this.webViewController,
+    this.autoSyncOnInit = true,
   });
 
   @override
@@ -43,6 +46,9 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
     _digitalClockDisplay = _timeService.getFormattedTrueTime();
     _startDisplayClock();
     _initWebViewController();
+    if (widget.autoSyncOnInit) {
+      _triggerNtpSync();
+    }
   }
 
   void _initWebViewController() {
@@ -65,10 +71,14 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
   }
 
   void _startDisplayClock() {
-    _localClockTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+    _localClockTimer?.cancel();
+    final delayMs = (1000 - _timeService.now.millisecond).clamp(10, 1000);
+    _localClockTimer = Timer(Duration(milliseconds: delayMs), () {
+      if (!mounted) return;
       setState(() {
         _digitalClockDisplay = _timeService.getFormattedTrueTime();
       });
+      _startDisplayClock();
     });
   }
 
@@ -81,13 +91,17 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
     bool success = await _timeService.synchronizeWithSpecificServer(_selectedServerIndex);
     if (!mounted) return;
 
+    final offset = _timeService.deviceTimeOffset;
+    final sign = offset >= 0 ? '+' : '';
+
     setState(() {
       _isSyncingNetwork = false;
       _digitalClockDisplay = _timeService.getFormattedTrueTime();
       _syncStatusText = success
-          ? "동기화 성공! [${_timeService.activeServerName}]"
+          ? "동기화 성공! [${_timeService.activeServerName}] ($sign$offset ms)"
           : "동기화 실패. 네트워크를 확인하세요.";
     });
+    _startDisplayClock();
   }
 
   void _toggleTransmission() {
@@ -189,18 +203,33 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
       children: [
         const Text('RTC TIME SERVER SELECTION:', style: TextStyle(fontSize: 11, color: Colors.grey, fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: BoxDecoration(color: Colors.white.withAlpha(10), borderRadius: BorderRadius.circular(10)),
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<int>(
-              value: _selectedServerIndex,
-              isExpanded: true,
-              dropdownColor: const Color(0xFF1E1E1E),
-              items: List.generate(_timeService.ntpServers.length, (i) => DropdownMenuItem(value: i, child: Text(_timeService.ntpServers[i]['name']!))),
-              onChanged: (_isTransmitting || _isSyncingNetwork) ? null : (val) { if (val != null) { setState(() => _selectedServerIndex = val); _triggerNtpSync(); } },
+        Row(
+          children: [
+            Expanded(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: BoxDecoration(color: Colors.white.withAlpha(10), borderRadius: BorderRadius.circular(10)),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<int>(
+                    value: _selectedServerIndex,
+                    isExpanded: true,
+                    dropdownColor: const Color(0xFF1E1E1E),
+                    items: List.generate(_timeService.ntpServers.length, (i) => DropdownMenuItem(value: i, child: Text(_timeService.ntpServers[i]['name']!))),
+                    onChanged: (_isTransmitting || _isSyncingNetwork) ? null : (val) { if (val != null) { setState(() => _selectedServerIndex = val); _triggerNtpSync(); } },
+                  ),
+                ),
+              ),
             ),
-          ),
+            const SizedBox(width: 8),
+            Container(
+              decoration: BoxDecoration(color: Colors.white.withAlpha(10), borderRadius: BorderRadius.circular(10)),
+              child: IconButton(
+                tooltip: '지금 동기화',
+                icon: const Icon(Icons.sync),
+                onPressed: (_isTransmitting || _isSyncingNetwork) ? null : _triggerNtpSync,
+              ),
+            ),
+          ],
         ),
         const SizedBox(height: 6),
         Row(

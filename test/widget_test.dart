@@ -36,15 +36,19 @@ class FakeWebViewController extends Fake implements WebViewController {
 }
 
 void main() {
-  testWidgets('EmulatorScreen renders controls and passes NTP offset to startJJY', (
+  testWidgets('EmulatorScreen auto-syncs, supports manual re-sync, and passes NTP offset', (
     WidgetTester tester,
   ) async {
     final fakeWebView = FakeWebViewController();
     final baseTime = DateTime(2026, 12, 5, 14, 30, 5);
+    var currentOffsetMs = 1500;
+    var fetchCount = 0;
+
     final timeService = JJYTimeService.forTesting(
       clockProvider: () => baseTime,
       ntpFetcher: ({required lookUpAddress, required timeout}) async {
-        return baseTime.add(const Duration(milliseconds: 1500));
+        fetchCount++;
+        return baseTime.add(Duration(milliseconds: currentOffsetMs));
       },
     );
 
@@ -56,24 +60,35 @@ void main() {
         ),
       ),
     );
+    await tester.pumpAndSettle();
 
     expect(find.text('JJY Protocol Sync Emulator'), findsOneWidget);
-    expect(find.text('14:30:05'), findsOneWidget);
-    expect(find.text('START EMULATOR'), findsOneWidget);
-    expect(find.text('JJY 40 kHz'), findsOneWidget);
-    expect(find.text('JJY 60 kHz'), findsOneWidget);
+    expect(fetchCount, equals(1));
+    expect(find.text('동기화 성공! [일본 국립정보통신연 (NICT)] (+1500 ms)'), findsOneWidget);
+    expect(find.text('14:30:06'), findsOneWidget);
     expect(fakeWebView.loadedHtml, isNotNull);
     expect(fakeWebView.channels.containsKey('JJYChannel'), isTrue);
 
-    // Select another NTP server to trigger sync with +1500 ms offset.
+    // Tap manual sync button and verify updated negative offset is reflected.
+    currentOffsetMs = -250;
+    await tester.tap(find.byIcon(Icons.sync));
+    await tester.pumpAndSettle();
+
+    expect(fetchCount, equals(2));
+    expect(find.text('동기화 성공! [일본 국립정보통신연 (NICT)] (-250 ms)'), findsOneWidget);
+    expect(find.text('14:30:04'), findsOneWidget);
+
+    // Select another NTP server in dropdown and restore +1500 ms offset.
+    currentOffsetMs = 1500;
     await tester.tap(find.byType(DropdownButton<int>));
     await tester.pumpAndSettle();
     await tester.tap(find.text('구글 공용 (Google Time)').last);
     await tester.pumpAndSettle();
 
+    expect(fetchCount, equals(3));
     expect(timeService.isSynced, isTrue);
     expect(timeService.deviceTimeOffset, equals(1500));
-    expect(find.text('14:30:06'), findsOneWidget);
+    expect(find.text('동기화 성공! [구글 공용 (Google Time)] (+1500 ms)'), findsOneWidget);
 
     // Switch to 40 kHz and start transmission.
     final chip40 = find.text('JJY 40 kHz');
