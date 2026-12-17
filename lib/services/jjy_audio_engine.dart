@@ -11,6 +11,7 @@ class JJYAudioEngine {
         let oscillator = null;
         let gainNode = null;
         let mainLoop = null;
+        let lastTickEpochSec = null;
         let timeOffsetMs = 0;
 
         function toJstDate(utcMillis) {
@@ -92,6 +93,15 @@ class JJYAudioEngine {
           function tick() {
             if (!audioCtx || !gainNode) return;
             const trueUtcMs = Date.now() + timeOffsetMs;
+            const epochSec = Math.floor(trueUtcMs / 1000);
+            const currentMsInSec = ((trueUtcMs % 1000) + 1000) % 1000;
+
+            if (lastTickEpochSec !== null && epochSec <= lastTickEpochSec) {
+              mainLoop = setTimeout(tick, 1000 - currentMsInSec);
+              return;
+            }
+            lastTickEpochSec = epochSec;
+
             const jstNow = toJstDate(trueUtcMs);
             const sec = jstNow.getUTCSeconds();
             const frame = generateJJYFrame(jstNow);
@@ -115,14 +125,15 @@ class JJYAudioEngine {
             gainNode.gain.setValueAtTime(1.0, t);
             gainNode.gain.setValueAtTime(0.0, t + (highDuration / 1000.0));
 
-            const currentMsInSec = ((Date.now() + timeOffsetMs) % 1000 + 1000) % 1000;
-            mainLoop = setTimeout(tick, 1000 - currentMsInSec);
+            const afterMsInSec = ((Date.now() + timeOffsetMs) % 1000 + 1000) % 1000;
+            mainLoop = setTimeout(tick, 1000 - afterMsInSec);
           }
           tick();
         }
 
         function stopJJY() {
           if (mainLoop) { clearTimeout(mainLoop); mainLoop = null; }
+          lastTickEpochSec = null;
           if (gainNode && audioCtx) {
             gainNode.gain.cancelScheduledValues(audioCtx.currentTime);
             gainNode.gain.setValueAtTime(0.0, audioCtx.currentTime);

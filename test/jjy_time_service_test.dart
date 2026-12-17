@@ -71,5 +71,32 @@ void main() {
       expect(await service.synchronizeWithSpecificServer(-1), isFalse);
       expect(await service.synchronizeWithSpecificServer(999), isFalse);
     });
+
+    test('computes exact remaining duration until next second boundary', () async {
+      var currentClock = DateTime(2026, 12, 5, 10, 0, 0, 500);
+      final service = JJYTimeService.forTesting(
+        clockProvider: () => currentClock,
+        ntpFetcher: ({required lookUpAddress, required timeout}) async {
+          return currentClock.add(const Duration(milliseconds: 250));
+        },
+      );
+
+      expect(
+        service.timeUntilNextSecond(DateTime(2026, 12, 5, 10, 0, 0, 0, 0)),
+        equals(const Duration(seconds: 1)),
+      );
+      expect(
+        service.timeUntilNextSecond(DateTime(2026, 12, 5, 10, 0, 0, 500, 0)),
+        equals(const Duration(milliseconds: 500)),
+      );
+      expect(
+        service.timeUntilNextSecond(DateTime(2026, 12, 5, 10, 0, 0, 999, 400)),
+        equals(const Duration(microseconds: 600)),
+      );
+
+      // With +250 ms NTP offset, 10:00:00.500 -> true time 10:00:00.750 -> 250 ms left.
+      await service.synchronizeWithSpecificServer(0);
+      expect(service.timeUntilNextSecond(), equals(const Duration(milliseconds: 250)));
+    });
   });
 }

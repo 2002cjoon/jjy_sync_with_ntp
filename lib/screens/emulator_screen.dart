@@ -2,6 +2,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import '../jjy_time_service.dart';
 import '../services/jjy_audio_engine.dart';
@@ -12,12 +14,14 @@ class EmulatorScreen extends StatefulWidget {
   final JJYTimeService? timeService;
   final WebViewController? webViewController;
   final bool autoSyncOnInit;
+  final Future<void> Function(bool enabled)? onWakelockChanged;
 
   const EmulatorScreen({
     super.key,
     this.timeService,
     this.webViewController,
     this.autoSyncOnInit = true,
+    this.onWakelockChanged,
   });
 
   @override
@@ -59,11 +63,14 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
         onMessageReceived: (message) {
           try {
             final parsed = jsonDecode(message.message);
+            if (!mounted) return;
             setState(() {
               _currentSecond = parsed['second'];
               _currentPulseType = parsed['pulseType'];
               _currentFrameData = parsed['fullFrame'];
+              _digitalClockDisplay = _timeService.getFormattedTrueTime();
             });
+            _startDisplayClock();
           } catch (_) {}
         },
       )
@@ -72,12 +79,15 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
 
   void _startDisplayClock() {
     _localClockTimer?.cancel();
-    final delayMs = (1000 - _timeService.now.millisecond).clamp(10, 1000);
-    _localClockTimer = Timer(Duration(milliseconds: delayMs), () {
+    final delay = _timeService.timeUntilNextSecond();
+    _localClockTimer = Timer(delay, () {
       if (!mounted) return;
-      setState(() {
-        _digitalClockDisplay = _timeService.getFormattedTrueTime();
-      });
+      final formatted = _timeService.getFormattedTrueTime();
+      if (formatted != _digitalClockDisplay) {
+        setState(() {
+          _digitalClockDisplay = formatted;
+        });
+      }
       _startDisplayClock();
     });
   }
@@ -104,6 +114,18 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
     _startDisplayClock();
   }
 
+  Future<void> _setWakelock(bool enabled) async {
+    if (widget.onWakelockChanged != null) {
+      await widget.onWakelockChanged!(enabled);
+      return;
+    }
+    try {
+      await WakelockPlus.toggle(enable: enabled);
+    } on MissingPluginException {
+      // Ignored in headless test environments without platform plugin.
+    }
+  }
+
   void _toggleTransmission() {
     setState(() {
       _isTransmitting = !_isTransmitting;
@@ -113,6 +135,8 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
         _currentFrameData = List.filled(60, "0");
       }
     });
+
+    unawaited(_setWakelock(_isTransmitting));
 
     if (_isTransmitting) {
       _webViewController.runJavaScript(
@@ -126,6 +150,9 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
   @override
   void dispose() {
     _localClockTimer?.cancel();
+    if (_isTransmitting) {
+      unawaited(_setWakelock(false));
+    }
     super.dispose();
   }
 
@@ -273,14 +300,33 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
   }
 
   Widget _buildActionButtons() {
-    return ElevatedButton(
-      onPressed: _toggleTransmission,
-      style: ElevatedButton.styleFrom(
-        backgroundColor: _isTransmitting ? Colors.redAccent : Colors.blueAccent,
-        padding: const EdgeInsets.symmetric(vertical: 16),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      ),
-      child: Text(_isTransmitting ? 'STOP EMULATOR' : 'START EMULATOR', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white)),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ElevatedButton(
+          onPressed: _toggleTransmission,
+          style: ElevatedButton.styleFrom(
+            backgroundColor: _isTransmitting ? Colors.redAccent : Colors.blueAccent,
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+          child: Text(_isTransmitting ? 'STOP EMULATOR' : 'START EMULATOR', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white)),
+        ),
+        if (_isTransmitting) ...[
+          const SizedBox(height: 8),
+          const Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.screen_lock_portrait, size: 14, color: Colors.greenAccent),
+              SizedBox(width: 6),
+              Text(
+                '송출 중 화면 꺼짐 방지 유지 중',
+                style: TextStyle(fontSize: 12, color: Colors.greenAccent),
+              ),
+            ],
+          ),
+        ],
+      ],
     );
   }
 }

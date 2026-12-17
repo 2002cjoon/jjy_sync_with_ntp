@@ -80,6 +80,16 @@ class JJYTimeService {
     return current.add(Duration(milliseconds: _deviceTimeOffset));
   }
 
+  /// 다음 정각 초 경계(.000)까지 남은 시간을 마이크로초 단위로 반환합니다.
+  Duration timeUntilNextSecond([DateTime? reference]) {
+    final current = reference ?? now;
+    final subSecondUs = (current.millisecond * 1000) + current.microsecond;
+    final remainingUs = Duration.microsecondsPerSecond - subSecondUs;
+    return Duration(
+      microseconds: remainingUs <= 0 ? Duration.microsecondsPerSecond : remainingUs,
+    );
+  }
+
   String getFormattedTrueTime() {
     final trueTime = now;
     final hour = trueTime.hour.toString().padLeft(2, '0');
