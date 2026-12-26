@@ -6,15 +6,27 @@ import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import '../jjy_time_service.dart';
+import '../l10n/app_localizations.dart';
 import '../services/jjy_audio_engine.dart';
 import '../widgets/jjy_visualizer.dart';
+import '../widgets/server_manager_dialog.dart';
 import '../widgets/telemetry_card.dart';
+
+enum _SyncStatus {
+  idle,
+  syncing,
+  success,
+  failed,
+  serverRemoved,
+}
 
 class EmulatorScreen extends StatefulWidget {
   final JJYTimeService? timeService;
   final WebViewController? webViewController;
   final bool autoSyncOnInit;
   final Future<void> Function(bool enabled)? onWakelockChanged;
+  final Locale? selectedLocale;
+  final ValueChanged<Locale?>? onLocaleChanged;
 
   const EmulatorScreen({
     super.key,
@@ -22,6 +34,8 @@ class EmulatorScreen extends StatefulWidget {
     this.webViewController,
     this.autoSyncOnInit = true,
     this.onWakelockChanged,
+    this.selectedLocale,
+    this.onLocaleChanged,
   });
 
   @override
@@ -34,7 +48,7 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
 
   int _selectedServerIndex = 0;
   bool _isSyncingNetwork = false;
-  String _syncStatusText = "NTP 서버를 선택하고 동기화하세요.";
+  _SyncStatus _syncStatus = _SyncStatus.idle;
   bool _isTransmitting = false;
   int _selectedFrequency = 60;
   int _currentSecond = 0;
@@ -50,8 +64,17 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
     _digitalClockDisplay = _timeService.getFormattedTrueTime();
     _startDisplayClock();
     _initWebViewController();
+    unawaited(_loadCustomServersAndSync());
+  }
+
+  Future<void> _loadCustomServersAndSync() async {
+    await _timeService.loadCustomServers();
+    if (!mounted) return;
+    setState(() {
+      _selectedServerIndex = _selectedServerIndex.clamp(0, _timeService.ntpServers.length - 1);
+    });
     if (widget.autoSyncOnInit) {
-      _triggerNtpSync();
+      await _triggerNtpSync();
     }
   }
 
@@ -95,23 +118,47 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
   Future<void> _triggerNtpSync() async {
     setState(() {
       _isSyncingNetwork = true;
-      _syncStatusText = "표준시 RTC 서버 동기화 중...";
+      _syncStatus = _SyncStatus.syncing;
     });
 
     bool success = await _timeService.synchronizeWithSpecificServer(_selectedServerIndex);
     if (!mounted) return;
 
-    final offset = _timeService.deviceTimeOffset;
-    final sign = offset >= 0 ? '+' : '';
-
     setState(() {
       _isSyncingNetwork = false;
       _digitalClockDisplay = _timeService.getFormattedTrueTime();
-      _syncStatusText = success
-          ? "동기화 성공! [${_timeService.activeServerName}] ($sign$offset ms)"
-          : "동기화 실패. 네트워크를 확인하세요.";
+      _syncStatus = success ? _SyncStatus.success : _SyncStatus.failed;
     });
     _startDisplayClock();
+  }
+
+  String _localizedServerName(AppLocalizations l10n, Map<String, String> server) {
+    return l10n.serverDisplayName(
+      address: server['address']!,
+      fallbackName: server['name']!,
+    );
+  }
+
+  String _localizedSyncStatus(AppLocalizations l10n) {
+    switch (_syncStatus) {
+      case _SyncStatus.idle:
+        return l10n.syncStatusIdle;
+      case _SyncStatus.syncing:
+        return l10n.syncStatusSyncing;
+      case _SyncStatus.success:
+        final offset = _timeService.deviceTimeOffset;
+        final sign = offset >= 0 ? '+' : '';
+        final activeAddress = _timeService.activeServerAddress ?? '';
+        final serverName = l10n.serverDisplayName(
+          address: activeAddress,
+          fallbackName: _timeService.activeServerName,
+        );
+        return l10n.syncStatusSuccess(serverName, '$sign$offset');
+      case _SyncStatus.failed:
+        return l10n.syncStatusFailed;
+      case _SyncStatus.serverRemoved:
+        return l10n.syncStatusServerRemoved;
+    }
   }
 
   Future<void> _setWakelock(bool enabled) async {
@@ -156,10 +203,58 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
     super.dispose();
   }
 
+  Widget _buildLanguageMenu(AppLocalizations l10n) {
+    final currentValue = widget.selectedLocale?.languageCode ?? 'system';
+
+    PopupMenuItem<String> buildItem(String value, String label) {
+      return PopupMenuItem<String>(
+        value: value,
+        child: Row(
+          children: [
+            SizedBox(
+              width: 20,
+              child: currentValue == value
+                  ? const Icon(Icons.check, size: 18, color: Colors.greenAccent)
+                  : null,
+            ),
+            const SizedBox(width: 8),
+            Text(label),
+          ],
+        ),
+      );
+    }
+
+    return PopupMenuButton<String>(
+      tooltip: l10n.languageMenuTooltip,
+      icon: const Icon(Icons.language),
+      onSelected: (value) {
+        final onLocaleChanged = widget.onLocaleChanged;
+        if (onLocaleChanged == null) return;
+        if (value == 'system') {
+          onLocaleChanged(null);
+        } else {
+          onLocaleChanged(Locale(value));
+        }
+      },
+      itemBuilder: (context) => [
+        buildItem('system', l10n.languageSystem),
+        buildItem('ko', l10n.languageKorean),
+        buildItem('en', l10n.languageEnglish),
+        buildItem('ja', l10n.languageJapanese),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+
     return Scaffold(
-      appBar: AppBar(title: const Text('JJY Protocol Sync Emulator'), centerTitle: true),
+      appBar: AppBar(
+        title: Text(l10n.appBarTitle),
+        centerTitle: true,
+        actions: widget.onLocaleChanged != null ? [_buildLanguageMenu(l10n)] : null,
+      ),
       body: SafeArea(
         top: false,
         child: SingleChildScrollView(
@@ -172,25 +267,25 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
               Text(_digitalClockDisplay, textAlign: TextAlign.center,
                   style: const TextStyle(fontSize: 44, fontWeight: FontWeight.bold, fontFamily: 'Courier', letterSpacing: 2)),
               const SizedBox(height: 16),
-              _buildServerSelector(),
+              _buildServerSelector(l10n),
               const SizedBox(height: 16),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: [
-                  TelemetryCard(label: "STREAM SECOND", value: "#$_currentSecond"),
+                  TelemetryCard(label: l10n.streamSecondLabel, value: "#$_currentSecond"),
                   TelemetryCard(
-                    label: "PULSE TYPE", 
-                    value: _currentPulseType, 
+                    label: l10n.pulseTypeLabel,
+                    value: _currentPulseType,
                     valueColor: _currentPulseType == "M" ? Colors.orangeAccent : (_currentPulseType == "1" ? Colors.greenAccent : Colors.blueAccent)
                   ),
                 ],
               ),
               const SizedBox(height: 24),
-              _buildFrameMatrix(),
+              _buildFrameMatrix(l10n),
               const SizedBox(height: 24),
-              _buildFrequencySelector(),
+              _buildFrequencySelector(l10n),
               const SizedBox(height: 24),
-              _buildActionButtons(),
+              _buildActionButtons(l10n),
             ],
           ),
         ),
@@ -198,10 +293,10 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
     );
   }
 
-  Widget _buildFrameMatrix() {
+  Widget _buildFrameMatrix(AppLocalizations l10n) {
     return Column(
       children: [
-        const Text("60-SEC TIME DATA FRAME MATRIX", style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey)),
+        Text(l10n.frameMatrixTitle, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey)),
         const SizedBox(height: 10),
         GridView.builder(
           shrinkWrap: true,
@@ -211,7 +306,7 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
           itemBuilder: (context, index) {
             bool isCurrent = _currentSecond == index && _isTransmitting;
             var bitVal = _currentFrameData[index];
-            Color cellColor = _isTransmitting 
+            Color cellColor = _isTransmitting
                 ? (isCurrent ? Colors.white : (bitVal == 'M' || bitVal.toString().startsWith('P') ? Colors.orange.withAlpha(140) : (bitVal == 1 ? Colors.green.withAlpha(140) : Colors.blue.withAlpha(90))))
                 : Colors.white.withAlpha(15);
             return Container(
@@ -225,10 +320,43 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
     );
   }
 
-  Widget _buildServerSelector() {
+  Future<void> _openServerManagerDialog() async {
+    final addedIndex = await showDialog<int>(
+      context: context,
+      builder: (context) => ServerManagerDialog(
+        timeService: _timeService,
+        onServerRemoved: _handleServerRemoved,
+      ),
+    );
+    if (!mounted || addedIndex == null) return;
+
+    setState(() {
+      _selectedServerIndex = addedIndex;
+    });
+    await _triggerNtpSync();
+  }
+
+  void _handleServerRemoved(int removedIndex) {
+    if (!mounted) return;
+    setState(() {
+      if (removedIndex == _selectedServerIndex) {
+        _selectedServerIndex = 0;
+        _digitalClockDisplay = _timeService.getFormattedTrueTime();
+        _syncStatus = _SyncStatus.serverRemoved;
+      } else if (removedIndex < _selectedServerIndex) {
+        _selectedServerIndex--;
+      }
+      _selectedServerIndex = _selectedServerIndex.clamp(0, _timeService.ntpServers.length - 1);
+    });
+  }
+
+  Widget _buildServerSelector(AppLocalizations l10n) {
+    final servers = _timeService.ntpServers;
+    final safeSelectedIndex = _selectedServerIndex.clamp(0, servers.length - 1);
+
     return Column(
       children: [
-        const Text('RTC TIME SERVER SELECTION:', style: TextStyle(fontSize: 11, color: Colors.grey, fontWeight: FontWeight.bold)),
+        Text(l10n.serverSelectionLabel, style: const TextStyle(fontSize: 11, color: Colors.grey, fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
         Row(
           children: [
@@ -238,10 +366,52 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
                 decoration: BoxDecoration(color: Colors.white.withAlpha(10), borderRadius: BorderRadius.circular(10)),
                 child: DropdownButtonHideUnderline(
                   child: DropdownButton<int>(
-                    value: _selectedServerIndex,
+                    value: safeSelectedIndex,
                     isExpanded: true,
                     dropdownColor: const Color(0xFF1E1E1E),
-                    items: List.generate(_timeService.ntpServers.length, (i) => DropdownMenuItem(value: i, child: Text(_timeService.ntpServers[i]['name']!))),
+                    selectedItemBuilder: (context) => List.generate(
+                      servers.length,
+                      (i) => Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          _localizedServerName(l10n, servers[i]),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                    items: List.generate(servers.length, (i) {
+                      final server = servers[i];
+                      final displayName = _localizedServerName(l10n, server);
+                      final isCustom = _timeService.isCustomServer(i);
+                      final showAddressSubtitle = isCustom && displayName != server['address'];
+                      return DropdownMenuItem(
+                        value: i,
+                        child: showAddressSubtitle
+                            ? Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    displayName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  Text(
+                                    server['address']!,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 11, color: Colors.grey),
+                                  ),
+                                ],
+                              )
+                            : Text(
+                                displayName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                      );
+                    }),
                     onChanged: (_isTransmitting || _isSyncingNetwork) ? null : (val) { if (val != null) { setState(() => _selectedServerIndex = val); _triggerNtpSync(); } },
                   ),
                 ),
@@ -251,7 +421,16 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
             Container(
               decoration: BoxDecoration(color: Colors.white.withAlpha(10), borderRadius: BorderRadius.circular(10)),
               child: IconButton(
-                tooltip: '지금 동기화',
+                tooltip: l10n.manageServersTooltip,
+                icon: const Icon(Icons.add),
+                onPressed: (_isTransmitting || _isSyncingNetwork) ? null : _openServerManagerDialog,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              decoration: BoxDecoration(color: Colors.white.withAlpha(10), borderRadius: BorderRadius.circular(10)),
+              child: IconButton(
+                tooltip: l10n.syncNowTooltip,
                 icon: const Icon(Icons.sync),
                 onPressed: (_isTransmitting || _isSyncingNetwork) ? null : _triggerNtpSync,
               ),
@@ -272,7 +451,7 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
             ],
             Flexible(
               child: Text(
-                _syncStatusText,
+                _localizedSyncStatus(l10n),
                 style: TextStyle(fontSize: 12, color: _timeService.isSynced ? Colors.greenAccent : Colors.orangeAccent, fontStyle: FontStyle.italic),
               ),
             ),
@@ -282,10 +461,10 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
     );
   }
 
-  Widget _buildFrequencySelector() {
+  Widget _buildFrequencySelector(AppLocalizations l10n) {
     return Column(
       children: [
-        const Text('TRANSMITTER FREQUENCY:', style: TextStyle(fontSize: 11, color: Colors.grey, fontWeight: FontWeight.bold)),
+        Text(l10n.frequencyLabel, style: const TextStyle(fontSize: 11, color: Colors.grey, fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -299,7 +478,7 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
     );
   }
 
-  Widget _buildActionButtons() {
+  Widget _buildActionButtons(AppLocalizations l10n) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -310,18 +489,18 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
             padding: const EdgeInsets.symmetric(vertical: 16),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           ),
-          child: Text(_isTransmitting ? 'STOP EMULATOR' : 'START EMULATOR', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white)),
+          child: Text(_isTransmitting ? l10n.stopEmulator : l10n.startEmulator, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white)),
         ),
         if (_isTransmitting) ...[
           const SizedBox(height: 8),
-          const Row(
+          Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(Icons.screen_lock_portrait, size: 14, color: Colors.greenAccent),
-              SizedBox(width: 6),
+              const Icon(Icons.screen_lock_portrait, size: 14, color: Colors.greenAccent),
+              const SizedBox(width: 6),
               Text(
-                '송출 중 화면 꺼짐 방지 유지 중',
-                style: TextStyle(fontSize: 12, color: Colors.greenAccent),
+                l10n.wakelockActive,
+                style: const TextStyle(fontSize: 12, color: Colors.greenAccent),
               ),
             ],
           ),

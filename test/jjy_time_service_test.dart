@@ -98,5 +98,156 @@ void main() {
       await service.synchronizeWithSpecificServer(0);
       expect(service.timeUntilNextSecond(), equals(const Duration(milliseconds: 250)));
     });
+
+    test('validates, adds, persists, reloads, and syncs custom NTP servers', () async {
+      String? storedJson;
+      String? requestedAddress;
+      final localClock = DateTime(2026, 12, 5, 10, 0, 0);
+
+      final service = JJYTimeService.forTesting(
+        clockProvider: () => localClock,
+        ntpFetcher: ({required lookUpAddress, required timeout}) async {
+          requestedAddress = lookUpAddress;
+          return localClock.add(const Duration(seconds: 3));
+        },
+        customServersLoader: () async => storedJson,
+        customServersSaver: (json) async {
+          storedJson = json;
+          return true;
+        },
+      );
+
+      expect(
+        (await service.addCustomServer(address: '   ')).error,
+        equals(AddServerError.emptyAddress),
+      );
+      expect(
+        (await service.addCustomServer(address: 'http://time.windows.com')).error,
+        equals(AddServerError.hasScheme),
+      );
+      expect(
+        (await service.addCustomServer(address: 'time.windows.com:123')).error,
+        equals(AddServerError.invalidFormat),
+      );
+      expect(
+        (await service.addCustomServer(address: '999.999.999.999')).error,
+        equals(AddServerError.invalidFormat),
+      );
+      expect(
+        (await service.addCustomServer(address: 'time.windows.com/ntp')).error,
+        equals(AddServerError.invalidFormat),
+      );
+      expect(
+        (await service.addCustomServer(address: 'bad host')).error,
+        equals(AddServerError.invalidFormat),
+      );
+      expect(
+        (await service.addCustomServer(address: '12345')).error,
+        equals(AddServerError.invalidFormat),
+      );
+      expect(
+        (await service.addCustomServer(address: 'NTP.NICT.JP')).error,
+        equals(AddServerError.duplicate),
+      );
+
+      // Without custom name, display name defaults to normalized hostname.
+      final firstResult = await service.addCustomServer(address: '  Time.Windows.COM ');
+      expect(firstResult.isSuccess, isTrue);
+      expect(firstResult.index, equals(service.defaultServerCount));
+      expect(service.ntpServers[firstResult.index!]['name'], equals('time.windows.com'));
+      expect(service.ntpServers[firstResult.index!]['address'], equals('time.windows.com'));
+
+      // Duplicate custom address (case-insensitive) is rejected.
+      expect(
+        (await service.addCustomServer(name: '중복', address: 'TIME.WINDOWS.COM')).error,
+        equals(AddServerError.duplicate),
+      );
+
+      // Supports IPv4 and IPv6 addresses with custom names.
+      final ipv4Result = await service.addCustomServer(name: 'NIST IPv4', address: '129.6.15.28');
+      final ipv6Result = await service.addCustomServer(
+        name: 'Google IPv6',
+        address: '2001:4860:4806::',
+      );
+      expect(ipv4Result.isSuccess, isTrue);
+      expect(ipv6Result.isSuccess, isTrue);
+      expect(service.customServerCount, equals(3));
+
+      // Reload into a fresh instance from persisted JSON.
+      final reloaded = JJYTimeService.forTesting(
+        clockProvider: () => localClock,
+        ntpFetcher: ({required lookUpAddress, required timeout}) async {
+          requestedAddress = lookUpAddress;
+          return localClock.add(const Duration(seconds: 3));
+        },
+        customServersLoader: () async => storedJson,
+        customServersSaver: (json) async {
+          storedJson = json;
+          return true;
+        },
+      );
+      await reloaded.loadCustomServers();
+
+      expect(reloaded.customServerCount, equals(3));
+      expect(reloaded.ntpServers[4]['address'], equals('time.windows.com'));
+      expect(reloaded.ntpServers[5]['name'], equals('NIST IPv4'));
+      expect(reloaded.ntpServers[6]['address'], equals('2001:4860:4806::'));
+
+      expect(await reloaded.synchronizeWithSpecificServer(4), isTrue);
+      expect(requestedAddress, equals('time.windows.com'));
+      expect(reloaded.isSynced, isTrue);
+      expect(reloaded.deviceTimeOffset, equals(3000));
+    });
+
+    test('protects default servers and resets sync when active custom server is removed', () async {
+      String? storedJson;
+      final localClock = DateTime(2026, 12, 5, 10, 0, 0);
+
+      final service = JJYTimeService.forTesting(
+        clockProvider: () => localClock,
+        ntpFetcher: ({required lookUpAddress, required timeout}) async {
+          return localClock.add(const Duration(seconds: 2));
+        },
+        customServersLoader: () async => storedJson,
+        customServersSaver: (json) async {
+          storedJson = json;
+          return true;
+        },
+      );
+
+      expect(await service.removeCustomServer(0), isFalse);
+      expect(await service.removeCustomServer(3), isFalse);
+
+      final added = await service.addCustomServer(name: 'Custom', address: 'pool.ntp.org');
+      expect(added.isSuccess, isTrue);
+      expect(await service.synchronizeWithSpecificServer(added.index!), isTrue);
+      expect(service.isSynced, isTrue);
+
+      expect(await service.removeCustomServer(added.index!), isTrue);
+      expect(service.customServerCount, equals(0));
+      expect(service.isSynced, isFalse);
+      expect(service.deviceTimeOffset, equals(0));
+      expect(storedJson, equals('[]'));
+    });
+
+    test('ignores malformed or duplicate entries when loading custom servers', () async {
+      final broken = JJYTimeService.forTesting(
+        customServersLoader: () async => '{not valid json',
+      );
+      await broken.loadCustomServers();
+      expect(broken.customServerCount, equals(0));
+
+      final filtered = JJYTimeService.forTesting(
+        customServersLoader: () async =>
+            '[{"name":"Dup","address":"ntp.nict.jp"},'
+            '{"name":"Bad","address":"https://evil.example"},'
+            '{"name":"","address":"time.windows.com"},'
+            '{"name":"DupCustom","address":"TIME.WINDOWS.COM"}]',
+      );
+      await filtered.loadCustomServers();
+      expect(filtered.customServerCount, equals(1));
+      expect(filtered.ntpServers[4]['name'], equals('time.windows.com'));
+      expect(filtered.ntpServers[4]['address'], equals('time.windows.com'));
+    });
   });
 }
